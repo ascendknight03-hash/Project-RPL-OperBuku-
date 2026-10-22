@@ -4,6 +4,7 @@ import {
   Leaf, MapPin, Menu, MessageCircle, Plus, Search, SlidersHorizontal, Sparkles, X
 } from "lucide-react";
 import { filterListings, type Distribution, type Listing } from "./catalog";
+import { loadUserListings, saveUserListings } from "./listingStorage";
 
 const starterListings: Listing[] = [
   {
@@ -70,15 +71,21 @@ const faculties = ["Semua jurusan", "Informatika", "Matematika", "Kimia", "Fisik
 const campuses = ["Semua kampus", "ITB · Ganesha", "Universitas Padjadjaran"];
 const formatPrice = (price: number) => price === 0 ? "Gratis" : `Rp${price.toLocaleString("id-ID")}`;
 
-function loadListings(): Listing[] {
+function readInitialListings(): { listings: Listing[]; error: string } {
   try {
-    const stored = localStorage.getItem("operbuku-listings");
-    return stored ? [...JSON.parse(stored) as Listing[], ...starterListings] : starterListings;
-  } catch { return starterListings; }
+    return { listings: [...loadUserListings(window.localStorage), ...starterListings], error: "" };
+  } catch (error) {
+    console.error("Gagal membaca listing dari penyimpanan browser.", error);
+    return {
+      listings: starterListings,
+      error: "Data listing tersimpan tidak dapat dibaca. Listing contoh tetap tersedia."
+    };
+  }
 }
 
 function App() {
-  const [listings, setListings] = useState<Listing[]>(loadListings);
+  const [initialData] = useState(readInitialListings);
+  const [listings, setListings] = useState<Listing[]>(initialData.listings);
   const [mode, setMode] = useState("Semua");
   const [search, setSearch] = useState("");
   const [faculty, setFaculty] = useState("Semua jurusan");
@@ -89,7 +96,7 @@ function App() {
   const [selected, setSelected] = useState<Listing | null>(null);
   const [showListing, setShowListing] = useState(false);
   const [mobileFilters, setMobileFilters] = useState(false);
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useState(initialData.error);
 
   const filtered = useMemo(() => filterListings(listings, {
     search, mode, faculty, campus, semester, sort
@@ -119,8 +126,14 @@ function App() {
       Availability: "Tersedia", Tags: ["Baru ditambahkan"], IsNew: true
     };
     const next = [listing, ...listings];
+    try {
+      saveUserListings(next.filter((item) => item.IsNew), window.localStorage);
+    } catch (error) {
+      console.error("Gagal menyimpan listing baru.", error);
+      flash("Bahan ajar gagal disimpan. Periksa penyimpanan browser dan coba lagi.");
+      return;
+    }
     setListings(next);
-    localStorage.setItem("operbuku-listings", JSON.stringify(next.filter((item) => item.IsNew)));
     setShowListing(false);
     setMode("Semua"); setSearch(""); setFaculty("Semua jurusan"); setCampus("Semua kampus");
     setSemester("Semua semester");
