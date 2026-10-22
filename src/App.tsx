@@ -3,30 +3,7 @@ import {
   ArrowDownUp, ArrowRight, BookOpen, Check, ChevronDown, CircleHelp, Filter, Heart,
   Leaf, MapPin, Menu, MessageCircle, Plus, Search, SlidersHorizontal, Sparkles, X
 } from "lucide-react";
-
-type Distribution = "Hibah" | "Barter" | "Beli murah";
-type Availability = "Tersedia" | "Dipesan" | "Selesai";
-type Listing = {
-  Id: number;
-  Title: string;
-  Author: string;
-  Course: string;
-  CourseCode: string;
-  Faculty: string;
-  Campus: string;
-  Semester: string;
-  Distribution: Distribution;
-  Price: number;
-  Condition: number;
-  ConditionNote: string;
-  MeetingPoint: string;
-  Owner: string;
-  Whatsapp: string;
-  Image: string;
-  Availability: Availability;
-  Tags: string[];
-  IsNew?: boolean;
-};
+import { filterListings, type Distribution, type Listing } from "./catalog";
 
 const starterListings: Listing[] = [
   {
@@ -114,20 +91,9 @@ function App() {
   const [mobileFilters, setMobileFilters] = useState(false);
   const [toast, setToast] = useState("");
 
-  const filtered = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    const result = listings.filter((item) => {
-      const matchesSearch = !term || [item.Title, item.Author, item.Course, item.CourseCode, item.Tags.join(" ")]
-        .some((value) => value.toLowerCase().includes(term));
-      return matchesSearch && (mode === "Semua" || item.Distribution === mode)
-        && (faculty === "Semua jurusan" || item.Faculty === faculty)
-        && (campus === "Semua kampus" || item.Campus === campus)
-        && (semester === "Semua semester" || item.Semester === semester);
-    });
-    return result.sort((first, second) => sort === "Harga terendah"
-      ? (first.Price || 0) - (second.Price || 0)
-      : second.Id - first.Id);
-  }, [listings, mode, search, faculty, campus, semester, sort]);
+  const filtered = useMemo(() => filterListings(listings, {
+    search, mode, faculty, campus, semester, sort
+  }), [listings, mode, search, faculty, campus, semester, sort]);
 
   function flash(message: string) {
     setToast(message);
