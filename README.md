@@ -47,35 +47,4 @@ OperBuku adalah platform web katalog dan pertukaran buku bekas, modul, serta dik
 **Integrasi Kontak WhatsApp**: Tombol penghubung langsung ke kontak pemilik buku dengan pesan templat otomatis berbasis judul modul.
 **Manajemen Status**: ModulPelabelan status ketersediaan barang secara dinamis: Tersedia, Dipesan, dan Selesai.
 **Dashboard Pengguna**: Halaman kelola untuk memantau, menyunting, atau mencabut daftar buku yang pernah diunggah oleh pengguna.
-
-## MVP Version 1
-
-MVP ini mengutamakan dua alur inti:
-
-1. **Menemukan bahan ajar** — pencarian tanpa membedakan huruf besar/kecil pada judul, penulis, mata kuliah, kode, dan tag; filter skema, jurusan, kampus, serta semester; dan pengurutan berdasarkan harga atau listing terbaru.
-2. **Menerbitkan bahan ajar** — formulir dengan kolom wajib, listing baru langsung tampil setelah berhasil disimpan, dan listing tetap tersedia setelah halaman dimuat ulang. Data listing contoh tidak disalin ke penyimpanan pengguna.
-
-### Brief → Plan → Build → Verify
-
-| Fitur | Brief dan acceptance criteria | Plan / Build | Verify |
-|---|---|---|---|
-| Katalog | Mahasiswa dapat mencari bahan ajar dan mempersempit hasil dengan filter akademis dan skema. Hasil pencarian tidak peka huruf besar/kecil; kombinasi filter harus dipenuhi sekaligus. | Pisahkan logika katalog ke fungsi yang dapat diuji; hubungkan fungsi tersebut ke kontrol katalog yang sudah ada. | `npm test` memverifikasi pencarian, kombinasi filter, dan pengurutan. Coba cari `IF20`, pilih skema dan jurusan, atau ketik kata yang tidak cocok untuk melihat keadaan kosong. |
-| Terbitkan listing | Mahasiswa dapat mengisi data bahan ajar, menerbitkannya, dan melihat listing yang sama setelah aplikasi dibuka ulang. Kegagalan penyimpanan harus ditampilkan, bukan dilaporkan sebagai sukses. | Simpan hanya listing buatan pengguna di `localStorage`; gabungkan dengan data contoh saat aplikasi dibuka; validasi data tersimpan sebelum digunakan. | `npm test` memverifikasi simpan/muat ulang dan penolakan data tersimpan yang rusak. Pada demo, terbitkan listing, muat ulang halaman, lalu cari judulnya. |
-
-### Menjalankan dan menguji
-
-```sh
-npm install
-npm run dev
-npm test
-npm run build
-```
-
-### Catatan kolaborasi AI Agent
-
-- **AI Agent mengerjakan:** memisahkan logika katalog dan penyimpanan agar bisa diuji, menghubungkannya ke antarmuka, menambahkan unit test, dan memperbarui instruksi menjalankan MVP.
-- **Review mahasiswa:** periksa bahwa pencarian mencakup kode mata kuliah dan tag; semua filter akademis berlaku bersama; data listing contoh tidak ikut tersimpan; dan kegagalan penyimpanan memberi pesan yang jelas.
-- **Verifikasi mahasiswa:** jalankan unit test dan build, lalu demonstrasikan pencarian/filter serta alur terbitkan → muat ulang → listing tetap muncul.
-- **Alasan perubahan:** menguji fungsi domain secara terpisah mengurangi risiko regresi; penyimpanan yang benar membuat listing buatan mahasiswa tetap ada dan mencegah data contoh terduplikasi.
-
-Perubahan dikerjakan per fitur dan dicatat dengan commit Git terpisah; lihat `git log --oneline` untuk riwayat implementasinya.
+Link G.drive: https://drive.google.com/file/d/1odc_bM3Vf1SDGZTj6ayPwRj7StFJi8lK/view?usp=sharing
