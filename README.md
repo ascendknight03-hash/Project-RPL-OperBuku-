@@ -17,17 +17,9 @@ OperBuku adalah platform web katalog dan pertukaran buku bekas, modul, serta dik
 
     Mahasiswa Baru dan Aktif: Mahasiswa yang membutuhkan bahan ajar semester baru dengan anggaran hemat atau gratis.
 
-    Himpunan Mahasiswa Jurusan (HMJ) / Komunitas Kampus: Pihak yang ingin mengelola inventaris donasi buku fakultas atau program kerja bank modul secara digital.
+    Himpunan Mahasiswa Jurusan (HMJ) / Komunitas Kampus: Mahasiswa yang mendapat badge **Komunitas** dari Admin untuk mengelola inventaris donasi buku fakultas atau bank modul secara digital.
 
-    Manfaat
-
-    Efisiensi Finansial: Menghemat pengeluaran akademis mahasiswa melalui opsi buku murah, sistem barter, atau hibah langsung tanpa biaya perantara/ongkos kirim.
-
-    Tepat Sasaran Kurikulum: Memudahkan pencarian bahan ajar spesifik yang persis digunakan oleh jurusan atau dosen pengampu di kampus setempat.
-
-    Keberlanjutan Lingkungan: Mendorong siklus pemanfaatan ulang (reuse) kertas dan buku fisik lintas angkatan, mengurangi limbah akademis.
-
-    Kolaborasi Komunitas: Membuka interaksi positif antarmahasiswa lintas semester di lingkungan kampus.
+    Admin Platform: Pengelola yang meninjau laporan listing palsu/penipuan, menurunkan listing bermasalah atau memblokir akun pelanggar, serta memberikan badge Komunitas kepada akun HMJ.
 
 **Manfaat**
 
@@ -45,6 +37,9 @@ OperBuku adalah platform web katalog dan pertukaran buku bekas, modul, serta dik
 **Profil Kondisi Barang**: Unggah foto riil, skala fisik (1–10), kelengkapan jilid, serta catatan coretan atau stabilo.
 **Penentuan Titik Temu** (**COD**): Pemilihan titik temu penyerahan fisik langsung di area kampus (misal: perpustakaan, lobi fakultas, kantin).
 **Integrasi Kontak WhatsApp**: Tombol penghubung langsung ke kontak pemilik buku dengan pesan templat otomatis berbasis judul modul.
-**Manajemen Status**: ModulPelabelan status ketersediaan barang secara dinamis: Tersedia, Dipesan, dan Selesai.
-**Dashboard Pengguna**: Halaman kelola untuk memantau, menyunting, atau mencabut daftar buku yang pernah diunggah oleh pengguna.
+**Manajemen Status**: Pelabelan status ketersediaan barang secara dinamis (`Tersedia`, `Dipesan`, dan `Selesai`) beserta alur perubahan status saat transaksi COD berlangsung atau dibatalkan.
+**Dashboard Pengguna**: Halaman kelola untuk memantau, mengubah status, menyunting, atau mencabut daftar buku yang pernah diunggah oleh pengguna.
+**Keamanan & Moderasi**: Nomor WhatsApp pemilik hanya tampil setelah pengguna masuk, disertai fitur pelaporan listing dan panel Admin untuk menindak listing palsu/penipuan.
+
+Dokumentasi peran dan alur pengguna selengkapnya tersedia di [docs/USE_CASE_FLOW.md](docs/USE_CASE_FLOW.md), dan panduan instalasi lokal ada di [HowToRun.md](HowToRun.md).
 Link G.drive: https://drive.google.com/file/d/1odc_bM3Vf1SDGZTj6ayPwRj7StFJi8lK/view?usp=sharing

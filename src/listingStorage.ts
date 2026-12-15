@@ -1,6 +1,7 @@
 import type { Listing } from "./catalog";
 
 const STORAGE_KEY = "operbuku-listings";
+const SAVED_IDS_KEY = "operbuku-saved-ids";
 
 type ListingStorage = Pick<Storage, "getItem" | "setItem">;
 
@@ -42,4 +43,19 @@ export function loadUserListings(storage: ListingStorage): Listing[] {
 
 export function saveUserListings(listings: Listing[], storage: ListingStorage): void {
   storage.setItem(STORAGE_KEY, JSON.stringify(listings));
+}
+
+export function loadSavedIds(storage: ListingStorage): number[] {
+  const stored = storage.getItem(SAVED_IDS_KEY);
+  if (!stored) return [];
+
+  const parsed: unknown = JSON.parse(stored);
+  if (!Array.isArray(parsed) || !parsed.every((id) => typeof id === "number" && Number.isFinite(id))) {
+    throw new Error("Data simpanan di penyimpanan browser tidak valid.");
+  }
+  return parsed;
+}
+
+export function saveSavedIds(ids: number[], storage: ListingStorage): void {
+  storage.setItem(SAVED_IDS_KEY, JSON.stringify(ids));
 }

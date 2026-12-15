@@ -1,1 +1,11 @@
 node_modules/
+dist/
+tsconfig.tsbuildinfo
+*.tsbuildinfo
+*.swp
+*.swo
+.DS_Store
+.env
+.env.local
+server/data/
+server/uploads/
