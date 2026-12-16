@@ -129,6 +129,18 @@ function sendJson(res, status, payload, extraHeaders = {}) {
 }
 
 async function readJsonBody(req, maxBytes = 1024 * 1024) {
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
+      return req.body;
+    }
+    const rawText = Buffer.isBuffer(req.body) ? req.body.toString("utf8") : String(req.body);
+    if (!rawText.trim()) return {};
+    try {
+      return JSON.parse(rawText);
+    } catch {
+      throw new Error("Format JSON tidak valid.");
+    }
+  }
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -147,7 +159,11 @@ async function readJsonBody(req, maxBytes = 1024 * 1024) {
   }
 }
 
-export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server/uploads") }) {
+const DEFAULT_UPLOADS_DIR = process.env.VERCEL
+  ? "/tmp/operbuku-uploads"
+  : path.resolve(process.cwd(), "server/uploads");
+
+export function createApp({ db, uploadsDir = DEFAULT_UPLOADS_DIR }) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 
   function getSessionToken(req) {
@@ -159,10 +175,10 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
     return cookies[SESSION_COOKIE] || "";
   }
 
-  function getAuthUser(req) {
+  async function getAuthUser(req) {
     const token = getSessionToken(req);
     if (!token) return null;
-    const row = db.prepare(`
+    const row = await db.prepare(`
       SELECT u.*
       FROM sessions s
       JOIN users u ON u.id = s.user_id
@@ -172,15 +188,17 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
     return row;
   }
 
-  function createSession(userId) {
+  async function createSession(userId, req) {
     const token = crypto.randomBytes(32).toString("hex");
     const now = new Date();
     const expires = new Date(now.getTime() + SESSION_DAYS * 24 * 60 * 60 * 1000);
-    db.prepare(`
+    await db.prepare(`
       INSERT INTO sessions (token, user_id, created_at, expires_at)
       VALUES (?, ?, ?, ?)
     `).run(token, userId, now.toISOString(), expires.toISOString());
-    const cookie = `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}`;
+    const isHttps = req?.headers?.["x-forwarded-proto"] === "https";
+    const secureFlag = isHttps ? "; Secure" : "";
+    const cookie = `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${secureFlag}`;
     return { token, cookie };
   }
 
@@ -214,19 +232,19 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
         if (password.length < 6) {
           return sendJson(res, 400, { error: "Kata sandi minimal 6 karakter." });
         }
-        const existing = db.prepare("SELECT id FROM users WHERE email = ?").get(email);
+        const existing = await db.prepare("SELECT id FROM users WHERE email = ?").get(email);
         if (existing) {
           return sendJson(res, 409, { error: "Email sudah terdaftar. Silakan masuk." });
         }
 
         const now = new Date().toISOString();
-        const result = db.prepare(`
+        const result = await db.prepare(`
           INSERT INTO users (email, password_hash, role, created_at)
           VALUES (?, ?, 'mahasiswa', ?)
         `).run(email, hashPassword(password), now);
 
-        const userRow = db.prepare("SELECT * FROM users WHERE id = ?").get(result.lastInsertRowid);
-        const session = createSession(userRow.id);
+        const userRow = await db.prepare("SELECT * FROM users WHERE id = ?").get(result.lastInsertRowid);
+        const session = await createSession(userRow.id, req);
         return sendJson(
           res,
           201,
@@ -239,7 +257,7 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
         const body = await readJsonBody(req);
         const email = normalizeEmail(body.email);
         const password = String(body.password || "");
-        const userRow = db.prepare("SELECT * FROM users WHERE email = ?").get(email);
+        const userRow = await db.prepare("SELECT * FROM users WHERE email = ?").get(email);
         if (!userRow || !verifyPassword(password, userRow.password_hash)) {
           return sendJson(res, 401, { error: "Email atau kata sandi tidak sesuai." });
         }
@@ -247,7 +265,7 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
           return sendJson(res, 403, { error: "Akun kamu sedang diblokir oleh Admin OperBuku." });
         }
 
-        const session = createSession(userRow.id);
+        const session = await createSession(userRow.id, req);
         return sendJson(
           res,
           200,
@@ -259,7 +277,7 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
       if (method === "POST" && pathname === "/api/auth/logout") {
         const token = getSessionToken(req);
         if (token) {
-          db.prepare("DELETE FROM sessions WHERE token = ?").run(token);
+          await db.prepare("DELETE FROM sessions WHERE token = ?").run(token);
         }
         return sendJson(
           res,
@@ -270,12 +288,12 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
       }
 
       if (method === "GET" && pathname === "/api/auth/me") {
-        const user = getAuthUser(req);
+        const user = await getAuthUser(req);
         return sendJson(res, 200, { user: formatUser(user) });
       }
 
       if (method === "PUT" && pathname === "/api/auth/profile") {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk terlebih dahulu." });
         }
@@ -287,19 +305,19 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
           return sendJson(res, 400, { error: "Nama, kampus, dan jurusan wajib diisi." });
         }
         const whatsapp = normalizeWhatsapp(body.whatsapp);
-        db.prepare(`
+        await db.prepare(`
           UPDATE users
           SET name = ?, campus = ?, faculty = ?, whatsapp = ?, profile_completed = 1
           WHERE id = ?
         `).run(name, campus, faculty, whatsapp, authUser.id);
-        const updated = db.prepare("SELECT * FROM users WHERE id = ?").get(authUser.id);
+        const updated = await db.prepare("SELECT * FROM users WHERE id = ?").get(authUser.id);
         return sendJson(res, 200, { user: formatUser(updated) });
       }
 
       if (method === "GET" && pathname === "/api/listings") {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         const includeWhatsapp = Boolean(authUser);
-        const rows = db.prepare(`
+        const rows = await db.prepare(`
           SELECT l.*, COALESCE(u.is_community, 0) AS owner_is_community
           FROM listings l
           LEFT JOIN users u ON u.id = l.owner_id
@@ -312,7 +330,7 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
       }
 
       if (method === "POST" && pathname === "/api/uploads") {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk untuk mengunggah foto." });
         }
@@ -333,11 +351,11 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
       }
 
       if (method === "GET" && pathname === "/api/my-listings") {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk untuk melihat dashboard." });
         }
-        const rows = db.prepare(`
+        const rows = await db.prepare(`
           SELECT l.*, COALESCE(u.is_community, 0) AS owner_is_community
           FROM listings l
           LEFT JOIN users u ON u.id = l.owner_id
@@ -350,7 +368,7 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
       }
 
       if (method === "POST" && pathname === "/api/listings") {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk terlebih dahulu untuk menitipkan buku." });
         }
@@ -361,10 +379,10 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
         const input = parseAndValidateListingInput(body, authUser);
         const now = new Date().toISOString();
 
-        const result = db.prepare(`
+        const result = await db.prepare(`
           INSERT INTO listings (
             owner_id, title, author, course, course_code, faculty, campus, semester,
-            distribution, price, condition, condition_note, meeting_point, owner_name,
+            distribution, price, \`condition\`, condition_note, meeting_point, owner_name,
             whatsapp, image_url, availability, tags_json, is_new, created_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Tersedia', ?, 1, ?)
         `).run(
@@ -373,7 +391,7 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
           input.whatsapp, input.image, JSON.stringify(["Baru ditambahkan"]), now
         );
 
-        const row = db.prepare(`
+        const row = await db.prepare(`
           SELECT l.*, COALESCE(u.is_community, 0) AS owner_is_community
           FROM listings l
           LEFT JOIN users u ON u.id = l.owner_id
@@ -385,12 +403,12 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
 
       const editListingMatch = pathname.match(/^\/api\/listings\/(\d+)$/);
       if (method === "PUT" && editListingMatch) {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk terlebih dahulu." });
         }
         const listingId = Number(editListingMatch[1]);
-        const existing = db.prepare("SELECT * FROM listings WHERE id = ?").get(listingId);
+        const existing = await db.prepare("SELECT * FROM listings WHERE id = ?").get(listingId);
         if (!existing || existing.availability === "Dicabut") {
           return sendJson(res, 404, { error: "Listing tidak ditemukan." });
         }
@@ -399,10 +417,10 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
         }
         const body = await readJsonBody(req);
         const input = parseAndValidateListingInput({ Image: existing.image_url, ...body }, authUser);
-        db.prepare(`
+        await db.prepare(`
           UPDATE listings
           SET title = ?, author = ?, course = ?, course_code = ?, faculty = ?, campus = ?,
-              semester = ?, distribution = ?, price = ?, condition = ?, condition_note = ?,
+              semester = ?, distribution = ?, price = ?, \`condition\` = ?, condition_note = ?,
               meeting_point = ?, owner_name = ?, whatsapp = ?, image_url = ?
           WHERE id = ?
         `).run(
@@ -410,7 +428,7 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
           input.semester, input.distribution, input.price, input.condition, input.conditionNote,
           input.meetingPoint, input.ownerName, input.whatsapp, input.image, listingId
         );
-        const row = db.prepare(`
+        const row = await db.prepare(`
           SELECT l.*, COALESCE(u.is_community, 0) AS owner_is_community
           FROM listings l
           LEFT JOIN users u ON u.id = l.owner_id
@@ -421,12 +439,12 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
 
       const statusListingMatch = pathname.match(/^\/api\/listings\/(\d+)\/status$/);
       if (method === "PATCH" && statusListingMatch) {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk terlebih dahulu." });
         }
         const listingId = Number(statusListingMatch[1]);
-        const existing = db.prepare("SELECT * FROM listings WHERE id = ?").get(listingId);
+        const existing = await db.prepare("SELECT * FROM listings WHERE id = ?").get(listingId);
         if (!existing || existing.availability === "Dicabut") {
           return sendJson(res, 404, { error: "Listing tidak ditemukan." });
         }
@@ -436,8 +454,8 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
         const body = await readJsonBody(req);
         const nextStatus = String(body.availability || "");
         validateOwnerStatusTransition(existing.availability, nextStatus);
-        db.prepare("UPDATE listings SET availability = ? WHERE id = ?").run(nextStatus, listingId);
-        const row = db.prepare(`
+        await db.prepare("UPDATE listings SET availability = ? WHERE id = ?").run(nextStatus, listingId);
+        const row = await db.prepare(`
           SELECT l.*, COALESCE(u.is_community, 0) AS owner_is_community
           FROM listings l
           LEFT JOIN users u ON u.id = l.owner_id
@@ -447,57 +465,57 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
       }
 
       if (method === "DELETE" && editListingMatch) {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk terlebih dahulu." });
         }
         const listingId = Number(editListingMatch[1]);
-        const existing = db.prepare("SELECT * FROM listings WHERE id = ?").get(listingId);
+        const existing = await db.prepare("SELECT * FROM listings WHERE id = ?").get(listingId);
         if (!existing || existing.availability === "Dicabut") {
           return sendJson(res, 404, { error: "Listing tidak ditemukan." });
         }
         if (existing.owner_id !== authUser.id) {
           return sendJson(res, 403, { error: "Kamu hanya dapat mencabut listing milikmu sendiri." });
         }
-        db.prepare("UPDATE listings SET availability = 'Dicabut' WHERE id = ?").run(listingId);
+        await db.prepare("UPDATE listings SET availability = 'Dicabut' WHERE id = ?").run(listingId);
         return sendJson(res, 200, { ok: true, id: listingId });
       }
 
       if (method === "GET" && pathname === "/api/saved") {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk untuk melihat daftar simpanan." });
         }
-        const rows = db.prepare("SELECT listing_id FROM saved_listings WHERE user_id = ?").all(authUser.id);
+        const rows = await db.prepare("SELECT listing_id FROM saved_listings WHERE user_id = ?").all(authUser.id);
         return sendJson(res, 200, { savedIds: rows.map((row) => row.listing_id) });
       }
 
       const toggleMatch = pathname.match(/^\/api\/saved\/(\d+)\/toggle$/);
       if (method === "POST" && toggleMatch) {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk untuk menyimpan bahan ajar." });
         }
         const listingId = Number(toggleMatch[1]);
-        const exists = db.prepare("SELECT id FROM listings WHERE id = ? AND availability != 'Dicabut'").get(listingId);
+        const exists = await db.prepare("SELECT id FROM listings WHERE id = ? AND availability != 'Dicabut'").get(listingId);
         if (!exists) {
           return sendJson(res, 404, { error: "Listing tidak ditemukan." });
         }
-        const saved = db.prepare("SELECT 1 FROM saved_listings WHERE user_id = ? AND listing_id = ?")
+        const saved = await db.prepare("SELECT 1 FROM saved_listings WHERE user_id = ? AND listing_id = ?")
           .get(authUser.id, listingId);
         if (saved) {
-          db.prepare("DELETE FROM saved_listings WHERE user_id = ? AND listing_id = ?")
+          await db.prepare("DELETE FROM saved_listings WHERE user_id = ? AND listing_id = ?")
             .run(authUser.id, listingId);
         } else {
-          db.prepare("INSERT INTO saved_listings (user_id, listing_id) VALUES (?, ?)")
+          await db.prepare("INSERT INTO saved_listings (user_id, listing_id) VALUES (?, ?)")
             .run(authUser.id, listingId);
         }
-        const rows = db.prepare("SELECT listing_id FROM saved_listings WHERE user_id = ?").all(authUser.id);
+        const rows = await db.prepare("SELECT listing_id FROM saved_listings WHERE user_id = ?").all(authUser.id);
         return sendJson(res, 200, { savedIds: rows.map((row) => row.listing_id) });
       }
 
       if (method === "POST" && pathname === "/api/reports") {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk untuk melaporkan listing." });
         }
@@ -507,7 +525,7 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
         if (!Number.isInteger(listingId) || reason.length < 5) {
           return sendJson(res, 400, { error: "Alasan laporan minimal 5 karakter." });
         }
-        const listing = db.prepare("SELECT * FROM listings WHERE id = ? AND availability != 'Dicabut'").get(listingId);
+        const listing = await db.prepare("SELECT * FROM listings WHERE id = ? AND availability != 'Dicabut'").get(listingId);
         if (!listing) {
           return sendJson(res, 404, { error: "Listing tidak ditemukan." });
         }
@@ -515,7 +533,7 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
           return sendJson(res, 400, { error: "Kamu tidak dapat melaporkan listing milikmu sendiri." });
         }
         const now = new Date().toISOString();
-        const result = db.prepare(`
+        const result = await db.prepare(`
           INSERT INTO reports (listing_id, reporter_id, reason, status, created_at)
           VALUES (?, ?, ?, 'pending', ?)
         `).run(listingId, authUser.id, reason, now);
@@ -531,11 +549,11 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
       }
 
       if (method === "GET" && pathname === "/api/notifications") {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk untuk melihat notifikasi." });
         }
-        const rows = db.prepare(`
+        const rows = await db.prepare(`
           SELECT id, message, is_read, created_at
           FROM notifications
           WHERE user_id = ?
@@ -553,23 +571,23 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
       }
 
       if (method === "POST" && pathname === "/api/notifications/read") {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk terlebih dahulu." });
         }
-        db.prepare("UPDATE notifications SET is_read = 1 WHERE user_id = ?").run(authUser.id);
+        await db.prepare("UPDATE notifications SET is_read = 1 WHERE user_id = ?").run(authUser.id);
         return sendJson(res, 200, { ok: true });
       }
 
       if (method === "GET" && pathname === "/api/admin/reports") {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk terlebih dahulu." });
         }
         if (authUser.role !== "admin") {
           return sendJson(res, 403, { error: "Akses khusus Admin." });
         }
-        const rows = db.prepare(`
+        const rows = await db.prepare(`
           SELECT
             r.id, r.listing_id, r.reason, r.status, r.admin_note, r.created_at,
             l.title AS listing_title, l.course_code AS listing_course_code, l.availability AS listing_availability,
@@ -604,7 +622,7 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
 
       const resolveReportMatch = pathname.match(/^\/api\/admin\/reports\/(\d+)\/resolve$/);
       if (method === "POST" && resolveReportMatch) {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk terlebih dahulu." });
         }
@@ -612,7 +630,7 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
           return sendJson(res, 403, { error: "Akses khusus Admin." });
         }
         const reportId = Number(resolveReportMatch[1]);
-        const report = db.prepare(`
+        const report = await db.prepare(`
           SELECT r.*, l.title AS listing_title, l.owner_id AS owner_id
           FROM reports r
           JOIN listings l ON l.id = r.listing_id
@@ -627,25 +645,25 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
         const now = new Date().toISOString();
 
         if (action === "takedown" || action === "block_owner") {
-          db.prepare("UPDATE listings SET availability = 'Dicabut' WHERE id = ?").run(report.listing_id);
-          db.prepare("UPDATE reports SET status = 'resolved', admin_note = ? WHERE listing_id = ? AND status = 'pending'")
+          await db.prepare("UPDATE listings SET availability = 'Dicabut' WHERE id = ?").run(report.listing_id);
+          await db.prepare("UPDATE reports SET status = 'resolved', admin_note = ? WHERE listing_id = ? AND status = 'pending'")
             .run(adminNote, report.listing_id);
           if (action === "block_owner" && report.owner_id) {
-            db.prepare("UPDATE users SET is_blocked = 1 WHERE id = ?").run(report.owner_id);
-            db.prepare("DELETE FROM sessions WHERE user_id = ?").run(report.owner_id);
+            await db.prepare("UPDATE users SET is_blocked = 1 WHERE id = ?").run(report.owner_id);
+            await db.prepare("DELETE FROM sessions WHERE user_id = ?").run(report.owner_id);
           }
           if (report.owner_id) {
             const msg = action === "block_owner"
               ? `Akunmu diblokir dan listing "${report.listing_title}" diturunkan oleh Admin. Catatan: ${adminNote}`
               : `Listing "${report.listing_title}" diturunkan oleh Admin. Catatan: ${adminNote}`;
-            db.prepare("INSERT INTO notifications (user_id, message, is_read, created_at) VALUES (?, ?, 0, ?)")
+            await db.prepare("INSERT INTO notifications (user_id, message, is_read, created_at) VALUES (?, ?, 0, ?)")
               .run(report.owner_id, msg, now);
           }
           return sendJson(res, 200, { ok: true, status: "resolved" });
         }
 
         if (action === "dismiss") {
-          db.prepare("UPDATE reports SET status = 'dismissed', admin_note = ? WHERE id = ?")
+          await db.prepare("UPDATE reports SET status = 'dismissed', admin_note = ? WHERE id = ?")
             .run(adminNote, reportId);
           return sendJson(res, 200, { ok: true, status: "dismissed" });
         }
@@ -654,14 +672,14 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
       }
 
       if (method === "GET" && pathname === "/api/admin/users") {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk terlebih dahulu." });
         }
         if (authUser.role !== "admin") {
           return sendJson(res, 403, { error: "Akses khusus Admin." });
         }
-        const rows = db.prepare(`
+        const rows = await db.prepare(`
           SELECT * FROM users WHERE role != 'admin' ORDER BY id DESC
         `).all();
         return sendJson(res, 200, { users: rows.map(formatUser) });
@@ -669,7 +687,7 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
 
       const communityUserMatch = pathname.match(/^\/api\/admin\/users\/(\d+)\/community$/);
       if (method === "PATCH" && communityUserMatch) {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk terlebih dahulu." });
         }
@@ -677,26 +695,26 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
           return sendJson(res, 403, { error: "Akses khusus Admin." });
         }
         const userId = Number(communityUserMatch[1]);
-        const target = db.prepare("SELECT * FROM users WHERE id = ? AND role != 'admin'").get(userId);
+        const target = await db.prepare("SELECT * FROM users WHERE id = ? AND role != 'admin'").get(userId);
         if (!target) {
           return sendJson(res, 404, { error: "Pengguna tidak ditemukan." });
         }
         const body = await readJsonBody(req);
         const isCommunity = Boolean(body.isCommunity);
-        db.prepare("UPDATE users SET is_community = ? WHERE id = ?").run(isCommunity ? 1 : 0, userId);
+        await db.prepare("UPDATE users SET is_community = ? WHERE id = ?").run(isCommunity ? 1 : 0, userId);
         const now = new Date().toISOString();
         const message = isCommunity
           ? "Selamat! Akunmu kini memiliki badge Komunitas (HMJ/Kampus) dari Admin."
           : "Badge Komunitas pada akunmu telah dicabut oleh Admin.";
-        db.prepare("INSERT INTO notifications (user_id, message, is_read, created_at) VALUES (?, ?, 0, ?)")
+        await db.prepare("INSERT INTO notifications (user_id, message, is_read, created_at) VALUES (?, ?, 0, ?)")
           .run(userId, message, now);
-        const updated = db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
+        const updated = await db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
         return sendJson(res, 200, { user: formatUser(updated) });
       }
 
       const blockUserMatch = pathname.match(/^\/api\/admin\/users\/(\d+)\/block$/);
       if (method === "PATCH" && blockUserMatch) {
-        const authUser = getAuthUser(req);
+        const authUser = await getAuthUser(req);
         if (!authUser) {
           return sendJson(res, 401, { error: "Silakan masuk terlebih dahulu." });
         }
@@ -704,28 +722,34 @@ export function createApp({ db, uploadsDir = path.resolve(process.cwd(), "server
           return sendJson(res, 403, { error: "Akses khusus Admin." });
         }
         const userId = Number(blockUserMatch[1]);
-        const target = db.prepare("SELECT * FROM users WHERE id = ? AND role != 'admin'").get(userId);
+        const target = await db.prepare("SELECT * FROM users WHERE id = ? AND role != 'admin'").get(userId);
         if (!target) {
           return sendJson(res, 404, { error: "Pengguna tidak ditemukan." });
         }
         const body = await readJsonBody(req);
         const isBlocked = Boolean(body.isBlocked);
-        db.prepare("UPDATE users SET is_blocked = ? WHERE id = ?").run(isBlocked ? 1 : 0, userId);
+        await db.prepare("UPDATE users SET is_blocked = ? WHERE id = ?").run(isBlocked ? 1 : 0, userId);
         if (isBlocked) {
-          db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
+          await db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
         }
         const now = new Date().toISOString();
         const message = isBlocked
           ? "Akunmu diblokir oleh Admin OperBuku karena pelanggaran aturan komunitas."
           : "Pemblokiran akunmu telah dibuka oleh Admin OperBuku.";
-        db.prepare("INSERT INTO notifications (user_id, message, is_read, created_at) VALUES (?, ?, 0, ?)")
+        await db.prepare("INSERT INTO notifications (user_id, message, is_read, created_at) VALUES (?, ?, 0, ?)")
           .run(userId, message, now);
-        const updated = db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
+        const updated = await db.prepare("SELECT * FROM users WHERE id = ?").get(userId);
         return sendJson(res, 200, { user: formatUser(updated) });
       }
 
       return sendJson(res, 404, { error: "Endpoint tidak ditemukan." });
     } catch (error) {
+      // Error dari driver database (mysql2 / sqlite) membawa properti `code`.
+      // Catat di log server, tapi jangan tampilkan detailnya (host, user, SQL) ke browser.
+      if (error && typeof error === "object" && error.code) {
+        console.error("[api] Kesalahan database:", error);
+        return sendJson(res, 500, { error: "Terjadi kesalahan pada server. Silakan coba lagi." });
+      }
       const message = error instanceof Error ? error.message : "Terjadi kesalahan pada server.";
       return sendJson(res, 400, { error: message });
     }

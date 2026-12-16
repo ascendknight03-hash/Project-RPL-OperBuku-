@@ -8,8 +8,8 @@ import { createDatabase } from "./db.mjs";
 
 const cleanups = [];
 
-function createTestClient() {
-  const db = createDatabase(":memory:");
+async function createTestClient() {
+  const db = await createDatabase(":memory:");
   const uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), "operbuku-uploads-"));
   const handle = createApp({ db, uploadsDir });
   cleanups.push(
@@ -17,12 +17,17 @@ function createTestClient() {
     () => fs.rmSync(uploadsDir, { recursive: true, force: true })
   );
 
-  async function request(method, path, { body, headers = {} } = {}) {
-    const payload = body !== undefined ? Buffer.from(JSON.stringify(body), "utf8") : Buffer.alloc(0);
+  async function request(method, path, { body, headers = {}, preParsedBody } = {}) {
+    const payload = body !== undefined && preParsedBody === undefined
+      ? Buffer.from(JSON.stringify(body), "utf8")
+      : Buffer.alloc(0);
     const req = Readable.from(payload.length ? [payload] : []);
     req.url = path;
     req.method = method;
     req.headers = { ...headers };
+    if (preParsedBody !== undefined) {
+      req.body = preParsedBody;
+    }
 
     let statusCode = 200;
     let resHeaders = {};
@@ -52,15 +57,15 @@ function createTestClient() {
   return { db, request };
 }
 
-afterEach(() => {
+afterEach(async () => {
   while (cleanups.length > 0) {
-    cleanups.pop()();
+    await cleanups.pop()();
   }
 });
 
 describe("OperBuku API (auth, privacy, listings, saved)", () => {
   it("hides owner WhatsApp numbers from unauthenticated visitors and reveals them after login", async () => {
-    const { request } = createTestClient();
+    const { request } = await createTestClient();
 
     const guestRes = await request("GET", "/api/listings");
     expect(guestRes.status).toBe(200);
@@ -82,7 +87,7 @@ describe("OperBuku API (auth, privacy, listings, saved)", () => {
   });
 
   it("enforces registration, one-time profile completion, and normalized listing creation", async () => {
-    const { request } = createTestClient();
+    const { request } = await createTestClient();
 
     const registerRes = await request("POST", "/api/auth/register", {
       body: { email: "baru@gmail.com", password: "password123" }
@@ -135,7 +140,7 @@ describe("OperBuku API (auth, privacy, listings, saved)", () => {
   });
 
   it("toggles saved listings per user and rejects blocked logins", async () => {
-    const { db, request } = createTestClient();
+    const { db, request } = await createTestClient();
 
     const loginRes = await request("POST", "/api/auth/login", {
       body: { email: "hmif@std.itb.ac.id", password: "komunitas123" }
@@ -153,7 +158,7 @@ describe("OperBuku API (auth, privacy, listings, saved)", () => {
     });
     expect(toggle2.json().savedIds).toEqual([]);
 
-    db.prepare("UPDATE users SET is_blocked = 1 WHERE email = ?").run("hmif@std.itb.ac.id");
+    await db.prepare("UPDATE users SET is_blocked = 1 WHERE email = ?").run("hmif@std.itb.ac.id");
     const blockedLogin = await request("POST", "/api/auth/login", {
       body: { email: "hmif@std.itb.ac.id", password: "komunitas123" }
     });
@@ -161,7 +166,7 @@ describe("OperBuku API (auth, privacy, listings, saved)", () => {
   });
 
   it("supports owner dashboard status transitions, edit, withdraw, and photo upload", async () => {
-    const { request } = createTestClient();
+    const { request } = await createTestClient();
 
     const nadiaLogin = await request("POST", "/api/auth/login", {
       body: { email: "nadia@std.itb.ac.id", password: "mahasiswa123" }
@@ -262,7 +267,7 @@ describe("OperBuku API (auth, privacy, listings, saved)", () => {
   });
 
   it("handles student listing reports, admin takedowns with owner notifications, and community badges", async () => {
-    const { request } = createTestClient();
+    const { request } = await createTestClient();
 
     const dimasLogin = await request("POST", "/api/auth/login", {
       body: { email: "dimas@std.itb.ac.id", password: "mahasiswa123" }
@@ -333,5 +338,15 @@ describe("OperBuku API (auth, privacy, listings, saved)", () => {
     });
     expect(badgeRes.status).toBe(200);
     expect(badgeRes.json().user.IsCommunity).toBe(true);
+  });
+
+  it("supports pre-parsed req.body for serverless environments like Vercel", async () => {
+    const { request } = await createTestClient();
+    const res = await request("POST", "/api/auth/register", {
+      preParsedBody: { email: "vercel@student.ac.id", password: "password123" }
+    });
+    expect(res.status).toBe(201);
+    expect(res.json().user.Email).toBe("vercel@student.ac.id");
+    expect(res.json().user.IsCampusEmail).toBe(true);
   });
 });

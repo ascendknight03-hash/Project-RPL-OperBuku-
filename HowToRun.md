@@ -103,3 +103,24 @@ Vitest menjalankan:
   Hapus file di folder `server/data/operbuku.sqlite` dan isi `server/uploads/`, lalu jalankan ulang `npm run dev` untuk mengembalikan data awal.
 - **Port 3001 atau 5173 sudah digunakan:**
   Hentikan proses lain di port tersebut atau atur variabel lingkungan `PORT` sebelum menjalankan backend.
+
+---
+
+## 7. Menggunakan TiDB Cloud (database online)
+
+Secara bawaan, tanpa konfigurasi apa pun, backend memakai SQLite lokal (cocok untuk test dan percobaan). Jika variable `TIDB_HOST` diisi, backend otomatis memakai **TiDB Cloud** lewat driver `mysql2` dengan koneksi terenkripsi (TLS).
+
+1. Pasang dependensi baru dan perbarui lockfile, lalu commit `package-lock.json`:
+   ```bash
+   npm install
+   ```
+2. Buat tabel di TiDB (SQL Editor) atau biarkan aplikasi membuatnya sendiri saat pertama kali jalan (`CREATE TABLE IF NOT EXISTS`).
+3. Salin `.env.example` menjadi `.env`, lalu isi `TIDB_HOST`, `TIDB_PORT`, `TIDB_USER`, `TIDB_PASSWORD`, `TIDB_DATABASE` dari TiDB Cloud (**Connect → Connect With: General**). File `.env` sudah ada di `.gitignore`; jangan di-commit.
+4. Jalankan `npm run dev`. Log akan menampilkan `[db] Terhubung ke TiDB ...`.
+
+**Vercel:** isi variable yang sama di *Project → Settings → Environment Variables* (Production, Preview, Development), lalu **redeploy**. Di Vercel, aplikasi akan menolak start bila `TIDB_HOST` belum diisi.
+
+**Akun demo:** saat tabel `users` masih kosong, aplikasi mengisi akun dan buku contoh (termasuk `admin@operbuku.id` / `admin123`). Untuk situs yang dipakai orang lain, set `SEED_DEMO_DATA=false` atau ganti password admin.
+
+**Catatan:** foto unggahan masih disimpan di folder lokal (`/tmp` di Vercel) sehingga tidak permanen di Vercel; perlu penyimpanan terpisah (mis. Vercel Blob).
+

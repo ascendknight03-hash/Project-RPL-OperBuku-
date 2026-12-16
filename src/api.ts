@@ -38,18 +38,46 @@ export type AdminReport = {
   CreatedAt: string;
 };
 
+const TOKEN_STORAGE_KEY = "operbuku-auth-token";
+
+function getStoredToken(): string {
+  try {
+    return window.sessionStorage.getItem(TOKEN_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function setStoredToken(token: string): void {
+  try {
+    if (token) {
+      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage restriction
+  }
+}
+
 async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
   const response = await fetch(path, {
     credentials: "include",
     ...options,
     headers: {
       "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options.headers || {})
     }
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(typeof data.error === "string" ? data.error : "Permintaan ke server gagal.");
+    throw new Error(
+      typeof data.error === "string"
+        ? data.error
+        : `Permintaan ke server gagal (HTTP ${response.status}).`
+    );
   }
   return data as T;
 }
@@ -60,23 +88,29 @@ export async function fetchSession(): Promise<UserProfile | null> {
 }
 
 export async function loginAccount(email: string, password: string): Promise<UserProfile> {
-  const data = await apiRequest<{ user: UserProfile }>("/api/auth/login", {
+  const data = await apiRequest<{ user: UserProfile; token?: string }>("/api/auth/login", {
     method: "POST",
     body: JSON.stringify({ email, password })
   });
+  if (data.token) setStoredToken(data.token);
   return data.user;
 }
 
 export async function registerAccount(email: string, password: string): Promise<UserProfile> {
-  const data = await apiRequest<{ user: UserProfile }>("/api/auth/register", {
+  const data = await apiRequest<{ user: UserProfile; token?: string }>("/api/auth/register", {
     method: "POST",
     body: JSON.stringify({ email, password })
   });
+  if (data.token) setStoredToken(data.token);
   return data.user;
 }
 
 export async function logoutAccount(): Promise<void> {
-  await apiRequest<{ ok: boolean }>("/api/auth/logout", { method: "POST" });
+  try {
+    await apiRequest<{ ok: boolean }>("/api/auth/logout", { method: "POST" });
+  } finally {
+    setStoredToken("");
+  }
 }
 
 export async function updateProfile(payload: {

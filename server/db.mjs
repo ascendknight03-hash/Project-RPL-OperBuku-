@@ -1,9 +1,21 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 
-const DEFAULT_DB_PATH = path.resolve(process.cwd(), "server/data/operbuku.sqlite");
+/*
+ * Lapisan database OperBuku.
+ *
+ * Dua driver dengan antarmuka yang sama (semua method async):
+ *   - TiDB Cloud (MySQL-compatible) lewat `mysql2` + TLS  -> dipakai bila TIDB_HOST diisi.
+ *   - SQLite lokal (`node:sqlite`)                          -> untuk test (":memory:") dan dev tanpa kredensial.
+ *
+ * Pemakaian: const row = await db.prepare("SELECT ... WHERE id = ?").get(id);
+ *            await db.prepare("UPDATE ...").run(a, b);   // -> { changes, lastInsertRowid }
+ */
+
+const DEFAULT_SQLITE_PATH = process.env.VERCEL
+  ? "/tmp/operbuku.sqlite"
+  : path.resolve(process.cwd(), "server/data/operbuku.sqlite");
 
 export function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) {
   const derived = crypto.scryptSync(password, salt, 64).toString("hex");
@@ -19,92 +31,292 @@ export function verifyPassword(password, storedHash) {
   return crypto.timingSafeEqual(derived, stored);
 }
 
-export function createDatabase(dbPath = DEFAULT_DB_PATH) {
+/* ------------------------------------------------------------------ */
+/* Skema                                                               */
+/* ------------------------------------------------------------------ */
+
+const SQLITE_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'mahasiswa',
+    is_community INTEGER NOT NULL DEFAULT 0,
+    is_blocked INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL DEFAULT '',
+    campus TEXT NOT NULL DEFAULT '',
+    faculty TEXT NOT NULL DEFAULT '',
+    whatsapp TEXT NOT NULL DEFAULT '',
+    profile_completed INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS listings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL,
+    course TEXT NOT NULL,
+    course_code TEXT NOT NULL,
+    faculty TEXT NOT NULL,
+    campus TEXT NOT NULL,
+    semester TEXT NOT NULL,
+    distribution TEXT NOT NULL,
+    price INTEGER NOT NULL DEFAULT 0,
+    condition INTEGER NOT NULL,
+    condition_note TEXT NOT NULL,
+    meeting_point TEXT NOT NULL,
+    owner_name TEXT NOT NULL,
+    whatsapp TEXT NOT NULL,
+    image_url TEXT NOT NULL,
+    availability TEXT NOT NULL DEFAULT 'Tersedia',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    is_new INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS saved_listings (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    listing_id INTEGER NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, listing_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    listing_id INTEGER NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
+    reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    admin_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message TEXT NOT NULL,
+    is_read INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+`;
+
+// Sama persis dengan SQL yang dijalankan di TiDB SQL Editor (IF NOT EXISTS -> aman dijalankan ulang).
+const MYSQL_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS users (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    email VARCHAR(255) NOT NULL UNIQUE,
+    password_hash VARCHAR(255) NOT NULL,
+    role VARCHAR(20) NOT NULL DEFAULT 'mahasiswa',
+    is_community TINYINT(1) NOT NULL DEFAULT 0,
+    is_blocked TINYINT(1) NOT NULL DEFAULT 0,
+    name VARCHAR(100) NOT NULL DEFAULT '',
+    campus VARCHAR(100) NOT NULL DEFAULT '',
+    faculty VARCHAR(100) NOT NULL DEFAULT '',
+    whatsapp VARCHAR(20) NOT NULL DEFAULT '',
+    profile_completed TINYINT(1) NOT NULL DEFAULT 0,
+    created_at VARCHAR(32) NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS sessions (
+    token VARCHAR(128) PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    created_at VARCHAR(32) NOT NULL,
+    expires_at VARCHAR(32) NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS listings (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    owner_id BIGINT NULL,
+    title VARCHAR(255) NOT NULL,
+    author VARCHAR(255) NOT NULL,
+    course VARCHAR(255) NOT NULL,
+    course_code VARCHAR(30) NOT NULL,
+    faculty VARCHAR(100) NOT NULL,
+    campus VARCHAR(100) NOT NULL,
+    semester VARCHAR(30) NOT NULL,
+    distribution VARCHAR(20) NOT NULL,
+    price INT NOT NULL DEFAULT 0,
+    \`condition\` INT NOT NULL,
+    condition_note TEXT NOT NULL,
+    meeting_point VARCHAR(255) NOT NULL,
+    owner_name VARCHAR(100) NOT NULL,
+    whatsapp VARCHAR(20) NOT NULL,
+    image_url TEXT NOT NULL,
+    availability VARCHAR(20) NOT NULL DEFAULT 'Tersedia',
+    tags_json TEXT NOT NULL,
+    is_new TINYINT(1) NOT NULL DEFAULT 1,
+    created_at VARCHAR(32) NOT NULL,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE SET NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS saved_listings (
+    user_id BIGINT NOT NULL,
+    listing_id BIGINT NOT NULL,
+    PRIMARY KEY (user_id, listing_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (listing_id) REFERENCES listings(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS reports (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    listing_id BIGINT NOT NULL,
+    reporter_id BIGINT NOT NULL,
+    reason TEXT NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'pending',
+    admin_note VARCHAR(1000) NOT NULL DEFAULT '',
+    created_at VARCHAR(32) NOT NULL,
+    FOREIGN KEY (listing_id) REFERENCES listings(id) ON DELETE CASCADE,
+    FOREIGN KEY (reporter_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS notifications (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    message TEXT NOT NULL,
+    is_read TINYINT(1) NOT NULL DEFAULT 0,
+    created_at VARCHAR(32) NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`
+];
+
+/* ------------------------------------------------------------------ */
+/* Driver SQLite (lokal / test)                                        */
+/* ------------------------------------------------------------------ */
+
+async function openSqlite(dbPath) {
+  const { DatabaseSync } = await import("node:sqlite");
   if (dbPath !== ":memory:") {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   }
-  const db = new DatabaseSync(dbPath);
-  db.exec("PRAGMA foreign_keys = ON;");
+  const raw = new DatabaseSync(dbPath);
+  raw.exec("PRAGMA foreign_keys = ON;");
+  raw.exec(SQLITE_SCHEMA);
 
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      email TEXT NOT NULL UNIQUE,
-      password_hash TEXT NOT NULL,
-      role TEXT NOT NULL DEFAULT 'mahasiswa',
-      is_community INTEGER NOT NULL DEFAULT 0,
-      is_blocked INTEGER NOT NULL DEFAULT 0,
-      name TEXT NOT NULL DEFAULT '',
-      campus TEXT NOT NULL DEFAULT '',
-      faculty TEXT NOT NULL DEFAULT '',
-      whatsapp TEXT NOT NULL DEFAULT '',
-      profile_completed INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL
-    );
+  return {
+    dialect: "sqlite",
+    prepare(sql) {
+      const stmt = raw.prepare(sql);
+      return {
+        async get(...params) { return stmt.get(...params); },
+        async all(...params) { return stmt.all(...params); },
+        async run(...params) {
+          const result = stmt.run(...params);
+          return { changes: Number(result.changes), lastInsertRowid: Number(result.lastInsertRowid) };
+        }
+      };
+    },
+    async close() { raw.close(); }
+  };
+}
 
-    CREATE TABLE IF NOT EXISTS sessions (
-      token TEXT PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      created_at TEXT NOT NULL,
-      expires_at TEXT NOT NULL
-    );
+/* ------------------------------------------------------------------ */
+/* Driver TiDB / MySQL (produksi)                                      */
+/* ------------------------------------------------------------------ */
 
-    CREATE TABLE IF NOT EXISTS listings (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-      title TEXT NOT NULL,
-      author TEXT NOT NULL,
-      course TEXT NOT NULL,
-      course_code TEXT NOT NULL,
-      faculty TEXT NOT NULL,
-      campus TEXT NOT NULL,
-      semester TEXT NOT NULL,
-      distribution TEXT NOT NULL,
-      price INTEGER NOT NULL DEFAULT 0,
-      condition INTEGER NOT NULL,
-      condition_note TEXT NOT NULL,
-      meeting_point TEXT NOT NULL,
-      owner_name TEXT NOT NULL,
-      whatsapp TEXT NOT NULL,
-      image_url TEXT NOT NULL,
-      availability TEXT NOT NULL DEFAULT 'Tersedia',
-      tags_json TEXT NOT NULL DEFAULT '[]',
-      is_new INTEGER NOT NULL DEFAULT 1,
-      created_at TEXT NOT NULL
-    );
+function readTidbConfig() {
+  const required = ["TIDB_HOST", "TIDB_USER", "TIDB_PASSWORD"];
+  const missing = required.filter((name) => !process.env[name]);
+  if (missing.length > 0) {
+    throw new Error(`Konfigurasi TiDB belum lengkap. Isi environment variable: ${missing.join(", ")}.`);
+  }
+  return {
+    host: process.env.TIDB_HOST,
+    port: Number(process.env.TIDB_PORT || 4000),
+    user: process.env.TIDB_USER,
+    password: process.env.TIDB_PASSWORD,
+    database: process.env.TIDB_DATABASE || "operbuku"
+  };
+}
 
-    CREATE TABLE IF NOT EXISTS saved_listings (
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      listing_id INTEGER NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
-      PRIMARY KEY (user_id, listing_id)
-    );
+async function openTidb() {
+  const config = readTidbConfig();
+  const { default: mysql } = await import("mysql2/promise");
 
-    CREATE TABLE IF NOT EXISTS reports (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      listing_id INTEGER NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
-      reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      reason TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
-      admin_note TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL
-    );
+  const pool = mysql.createPool({
+    ...config,
+    // TiDB Cloud mewajibkan koneksi terenkripsi (TLS). Sertifikatnya dari CA publik,
+    // jadi cukup CA bawaan Node; sertifikat tetap diverifikasi (rejectUnauthorized: true).
+    ssl: process.env.TIDB_SSL === "false" ? undefined : { minVersion: "TLSv1.2", rejectUnauthorized: true },
+    charset: "utf8mb4",
+    waitForConnections: true,
+    connectionLimit: Number(process.env.TIDB_POOL_SIZE || 5),
+    enableKeepAlive: true,
+    connectTimeout: 10000
+  });
 
-    CREATE TABLE IF NOT EXISTS notifications (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      message TEXT NOT NULL,
-      is_read INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL
-    );
-  `);
+  try {
+    await pool.query("SELECT 1");
+  } catch (error) {
+    await pool.end().catch(() => {});
+    throw new Error(`Tidak dapat terhubung ke TiDB (${config.host}:${config.port}): ${error.message}`);
+  }
 
-  seedInitialData(db);
+  const db = {
+    dialect: "mysql",
+    prepare(sql) {
+      return {
+        async get(...params) {
+          const [rows] = await pool.query(sql, params);
+          return rows[0];
+        },
+        async all(...params) {
+          const [rows] = await pool.query(sql, params);
+          return rows;
+        },
+        async run(...params) {
+          const [result] = await pool.query(sql, params);
+          return { changes: result.affectedRows, lastInsertRowid: Number(result.insertId) };
+        }
+      };
+    },
+    async close() { await pool.end(); }
+  };
+
+  for (const statement of MYSQL_SCHEMA) {
+    await pool.query(statement);
+  }
   return db;
 }
 
-function seedInitialData(db) {
-  const userCount = db.prepare("SELECT COUNT(*) AS count FROM users").get().count;
-  if (userCount > 0) return;
+/* ------------------------------------------------------------------ */
+/* Titik masuk                                                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * createDatabase()            -> TiDB bila TIDB_HOST diisi; selain itu SQLite lokal (kecuali di Vercel -> error).
+ * createDatabase(":memory:")  -> SQLite in-memory (dipakai test).
+ */
+export async function createDatabase(dbPath) {
+  let db;
+  if (dbPath !== undefined) {
+    db = await openSqlite(dbPath);
+  } else if (process.env.TIDB_HOST) {
+    db = await openTidb();
+    console.log(`[db] Terhubung ke TiDB ${process.env.TIDB_HOST} (database: ${process.env.TIDB_DATABASE || "operbuku"})`);
+  } else if (process.env.VERCEL) {
+    throw new Error("TIDB_HOST belum diatur di Vercel. Isi environment variable TiDB lalu deploy ulang.");
+  } else {
+    db = await openSqlite(DEFAULT_SQLITE_PATH);
+    console.log(`[db] TIDB_HOST kosong -> memakai SQLite lokal: ${DEFAULT_SQLITE_PATH}`);
+  }
+
+  if (process.env.SEED_DEMO_DATA !== "false") {
+    try {
+      await seedInitialData(db);
+    } catch (error) {
+      // Dua instance serverless yang start bersamaan bisa saling bentrok saat seed; abaikan duplikat.
+      if (error?.code !== "ER_DUP_ENTRY") throw error;
+    }
+  }
+  return db;
+}
+
+async function seedInitialData(db) {
+  const countRow = await db.prepare("SELECT COUNT(*) AS count FROM users").get();
+  if (Number(countRow.count) > 0) return;
 
   const now = new Date().toISOString();
   const insertUser = db.prepare(`
@@ -114,7 +326,7 @@ function seedInitialData(db) {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
-  const nadiaId = insertUser.run(
+  const nadiaId = (await insertUser.run(
     "nadia@std.itb.ac.id",
     hashPassword("mahasiswa123"),
     "mahasiswa",
@@ -126,9 +338,9 @@ function seedInitialData(db) {
     "6281234567890",
     1,
     now
-  ).lastInsertRowid;
+  )).lastInsertRowid;
 
-  const dimasId = insertUser.run(
+  const dimasId = (await insertUser.run(
     "dimas@std.itb.ac.id",
     hashPassword("mahasiswa123"),
     "mahasiswa",
@@ -140,9 +352,9 @@ function seedInitialData(db) {
     "6289876543210",
     1,
     now
-  ).lastInsertRowid;
+  )).lastInsertRowid;
 
-  const alyaId = insertUser.run(
+  const alyaId = (await insertUser.run(
     "alya@mail.unpad.ac.id",
     hashPassword("mahasiswa123"),
     "mahasiswa",
@@ -154,9 +366,9 @@ function seedInitialData(db) {
     "6281122334455",
     1,
     now
-  ).lastInsertRowid;
+  )).lastInsertRowid;
 
-  const hmifId = insertUser.run(
+  const hmifId = (await insertUser.run(
     "hmif@std.itb.ac.id",
     hashPassword("komunitas123"),
     "mahasiswa",
@@ -168,9 +380,9 @@ function seedInitialData(db) {
     "6281355577788",
     1,
     now
-  ).lastInsertRowid;
+  )).lastInsertRowid;
 
-  const rafiId = insertUser.run(
+  const rafiId = (await insertUser.run(
     "rafi@mail.unpad.ac.id",
     hashPassword("mahasiswa123"),
     "mahasiswa",
@@ -182,9 +394,9 @@ function seedInitialData(db) {
     "6282233344455",
     1,
     now
-  ).lastInsertRowid;
+  )).lastInsertRowid;
 
-  const sintaId = insertUser.run(
+  const sintaId = (await insertUser.run(
     "sinta@std.itb.ac.id",
     hashPassword("mahasiswa123"),
     "mahasiswa",
@@ -196,9 +408,9 @@ function seedInitialData(db) {
     "6281555667788",
     1,
     now
-  ).lastInsertRowid;
+  )).lastInsertRowid;
 
-  insertUser.run(
+  await insertUser.run(
     "admin@operbuku.id",
     hashPassword("admin123"),
     "admin",
@@ -215,7 +427,7 @@ function seedInitialData(db) {
   const insertListing = db.prepare(`
     INSERT INTO listings (
       owner_id, title, author, course, course_code, faculty, campus, semester,
-      distribution, price, condition, condition_note, meeting_point, owner_name,
+      distribution, price, \`condition\`, condition_note, meeting_point, owner_name,
       whatsapp, image_url, availability, tags_json, is_new, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
@@ -272,6 +484,6 @@ function seedInitialData(db) {
   ];
 
   for (const row of starterListings) {
-    insertListing.run(...row, now);
+    await insertListing.run(...row, now);
   }
 }
