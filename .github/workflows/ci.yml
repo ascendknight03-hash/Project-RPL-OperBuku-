@@ -1,0 +1,31 @@
+name: CI
+
+# Berjalan otomatis setiap push atau pull request ke main dan semua branch v1.* (v1.0, v1.0_dev, v1.1, ...)
+on:
+  push:
+    branches: ["main", "v1.*"]
+  pull_request:
+    branches: ["main", "v1.*"]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ambil kode
+        uses: actions/checkout@v4
+
+      - name: Siapkan Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Pasang dependensi
+        run: npm ci
+
+      - name: Jalankan unit test
+        run: npm test
+
+      - name: Build aplikasi
+        run: npm run build
